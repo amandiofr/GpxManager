@@ -53,6 +53,11 @@ fusionne toutes les traces ouvertes dans un nouveau fichier.
 | `Ctrl+O` | Ouvrir un fichier GPX |
 | Glisser-déposer | Ouvrir un ou plusieurs fichiers |
 
+## Licence
+
+GNU GPL v3 : vous pouvez utiliser, modifier et partager librement ce logiciel, à condition que ce que vous
+partagez reste libre et ouvert, sous la même licence. Texte complet : [cliquez ici](LICENSE).
+
 ## Pour les développeurs
 
 Fonctionnement détaillé, technologies et compilation : [cliquez ici](docs/TECHNICAL.md).
