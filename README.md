@@ -4,6 +4,12 @@
 
 Éditeur de fichiers GPX pour Windows.
 
+<p>
+<img src="screenshots/map.png" width="900" alt="Une randonnée sur la carte, avec ses statistiques et les pelotes GPS détectées">
+</p>
+
+*Une trace de démonstration autour du Mont Sainte-Odile.*
+
 ## Installation
 
 1. Aller sur la page [Releases](https://github.com/amandiofr/GpxManager/releases/latest).
