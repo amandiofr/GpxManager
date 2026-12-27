@@ -11,7 +11,7 @@ public static class GpxParser
     private static readonly XNamespace Ns11 = "http://www.topografix.com/GPX/1/1";
     private static readonly XNamespace Ns10 = "http://www.topografix.com/GPX/1/0";
 
-    public static GpxFile Parse(string filePath)
+    public static (GpxFile file, XDocument doc) Parse(string filePath)
     {
         var doc = LoadXml(filePath);
         var root = doc.Root ?? throw new InvalidDataException("Fichier GPX invalide.");
@@ -28,7 +28,7 @@ public static class GpxParser
         var author = root.Element(ns + "metadata")?.Element(ns + "author")?.Element(ns + "name")?.Value
                   ?? root.Element(ns + "author")?.Value;
 
-        return new GpxFile
+        var file = new GpxFile
         {
             FilePath = filePath,
             FileName = Path.GetFileName(filePath),
@@ -36,6 +36,7 @@ public static class GpxParser
             Tracks = tracks,
             Waypoints = waypoints
         };
+        return (file, doc);
     }
 
     public static (GpxFile file, XDocument doc) BuildFromTracks(IEnumerable<Models.Track> tracks)
@@ -83,7 +84,7 @@ public static class GpxParser
         return (file, doc);
     }
 
-    public static XDocument LoadXml(string filePath)
+    private static XDocument LoadXml(string filePath)
     {
         try
         {
@@ -151,7 +152,8 @@ public static class GpxParser
             Latitude = lat,
             Longitude = lon,
             Elevation = ele,
-            Description = wpt.Element(ns + "desc")?.Value
+            Description = wpt.Element(ns + "desc")?.Value,
+            Symbol = wpt.Element(ns + "sym")?.Value
         };
     }
 }

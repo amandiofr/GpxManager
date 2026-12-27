@@ -13,6 +13,9 @@
   <ItemGroup>
     <Resource Include="Assets\app.ico" />
     <EmbeddedResource Include="Assets\pin.svg" />
+    <EmbeddedResource Include="Assets\parking.svg" />
+    <EmbeddedResource Include="Assets\photo.svg" />
+    <EmbeddedResource Include="Assets\finish.svg" />
     <EmbeddedResource Include="Assets\pelote.svg" />
   </ItemGroup>
 

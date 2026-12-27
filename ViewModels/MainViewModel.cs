@@ -90,7 +90,8 @@ public partial class MainViewModel : ObservableObject
 
             try
             {
-                var tab = CreateTab(GpxParser.Parse(fileName));
+                var (gpx, doc) = GpxParser.Parse(fileName);
+                var tab = CreateTab(gpx, doc);
                 Tabs.Add(tab);
                 lastAdded = tab;
             }
@@ -144,9 +145,14 @@ public partial class MainViewModel : ObservableObject
             MessageBoxResult.No) == MessageBoxResult.Yes;
     }
 
-    private GpxFileViewModel CreateTab(GpxFile gpx, XDocument? doc = null, bool isDirty = false)
+    private GpxFileViewModel CreateTab(GpxFile gpx, XDocument doc, bool isDirty = false)
     {
         var tab = new GpxFileViewModel(gpx, doc, isDirty);
+        tab.FilePathChanged = () =>
+        {
+            OnPropertyChanged(nameof(StatusText));
+            SaveSession();
+        };
         tab.CloseRequested = () =>
         {
             int idx = Tabs.IndexOf(tab);
@@ -165,7 +171,8 @@ public partial class MainViewModel : ObservableObject
             if (!File.Exists(path)) continue;
             try
             {
-                Tabs.Add(CreateTab(GpxParser.Parse(path)));
+                var (gpx, doc) = GpxParser.Parse(path);
+                Tabs.Add(CreateTab(gpx, doc));
             }
             catch { }
         }

@@ -46,6 +46,12 @@ Avec un clic droit sur une trace, ou un double-clic, vous pouvez aussi la renomm
 fichier, la supprimer ou la joindre à une autre. Les traces se réordonnent par glisser-déposer, et **Joindre tout**
 fusionne toutes les traces ouvertes dans un nouveau fichier.
 
+**Cacher un endroit** (votre domicile par exemple) : utilisez **Gommer**, qui agit sur toutes les traces du fichier.
+Supprimer une trace laisse les autres telles quelles.
+
+À chaque enregistrement, la version précédente du fichier est gardée à côté, dans un fichier `.bak`. Elle contient
+encore les points que vous venez de gommer : ne la partagez pas.
+
 ## Raccourcis
 
 | Raccourci | Action |

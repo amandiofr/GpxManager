@@ -20,6 +20,10 @@ public partial class App : Application
 
         if (!isFirst)
         {
+            // Le mutex appartient à la première instance : le libérer dans OnExit ferait planter celle-ci
+            _mutex.Dispose();
+            _mutex = null;
+
             if (e.Args.Length > 0)
             {
                 try
