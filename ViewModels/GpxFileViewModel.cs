@@ -27,7 +27,7 @@ public partial class GpxFileViewModel : ObservableObject
     public GpxFile File { get; private set; }
     public string TabTitle => IsDirty ? $"* {File.FileName}" : File.FileName;
     public Mapsui.Map Map { get; }
-    public MRect? TrackExtent { get; }
+    public MRect? TrackExtent => ComputeExtent();
 
     // Lu à l'ouverture et gardé en mémoire : le fichier peut être déplacé ou modifié pendant l'édition
     private readonly XDocument _doc;
@@ -149,13 +149,7 @@ public partial class GpxFileViewModel : ObservableObject
         var ns = _doc.Root!.Name.Namespace;
         foreach (var vm in Tracks)
         {
-            if (!_simplifyCache.TryGetValue(vm.Track, out var original))
-            {
-                original = new SimplifyOriginal(
-                    vm.Track.Points.ToList(),
-                    TrkElement(vm).Elements(ns + "trkseg").Select(s => new XElement(s)).ToList());
-                _simplifyCache[vm.Track] = original;
-            }
+            var original = _simplifyCache[vm.Track] = Original(vm);
 
             // Segment par segment, pour garder les coupures (pauses) de la trace
             var points   = new List<TrackPoint>();
@@ -170,8 +164,7 @@ public partial class GpxFileViewModel : ObservableObject
                 var keep    = RdpKeep(segPoints, SimplifyEpsilon);
                 var dropped = trkpts.Where((_, i) => !keep[i]).ToHashSet<XNode>();
                 points.AddRange(segPoints.Where((_, i) => keep[i]));
-                segments.Add(new XElement(seg.Name, seg.Attributes(),
-                    seg.Nodes().Where(n => !dropped.Contains(n))));
+                segments.Add(SegmentWithout(seg, dropped));
             }
             ReplacePoints(vm, points, segments);
         }
@@ -179,8 +172,22 @@ public partial class GpxFileViewModel : ObservableObject
         MarkDirty();
     }
 
-    private XElement TrkElement(TrackViewModel vm) =>
-        _doc.Root!.Elements(_doc.Root.Name.Namespace + "trk").ElementAt(Tracks.IndexOf(vm));
+    // État d'avant simplification d'une trace ; son état actuel si elle n'a pas encore été simplifiée
+    private SimplifyOriginal Original(TrackViewModel vm)
+    {
+        if (_simplifyCache.TryGetValue(vm.Track, out var original)) return original;
+        var trk = TrkElement(vm);
+        return new SimplifyOriginal(vm.Track.Points.ToList(),
+            trk.Elements(trk.Name.Namespace + "trkseg").Select(s => new XElement(s)).ToList());
+    }
+
+    private static XElement SegmentWithout(XElement seg, HashSet<XNode> dropped) =>
+        new(seg.Name, seg.Attributes(), seg.Nodes().Where(n => !dropped.Contains(n)));
+
+    // Les <trk> du document, dans l'ordre de Tracks
+    public IEnumerable<XElement> TrkElements => _doc.Root!.Elements(_doc.Root.Name.Namespace + "trk");
+
+    private XElement TrkElement(TrackViewModel vm) => TrkElements.ElementAt(Tracks.IndexOf(vm));
 
     private void ReplacePoints(TrackViewModel vm, List<TrackPoint> points, List<XElement> segments)
     {
@@ -191,6 +198,7 @@ public partial class GpxFileViewModel : ObservableObject
         _coordsCache.Remove(vm.Track);
         vm.Track.Points.Clear();
         vm.Track.Points.AddRange(points);
+        vm.Track.SegmentSizes = GpxParser.SegmentSizes(segments);
         vm.Refresh();
     }
 
@@ -331,18 +339,10 @@ public partial class GpxFileViewModel : ObservableObject
         if (pelotes.Count == 0) return;
 
         // Layer 1 : segments de la pelote surlignés en orange
-        var segFeatures = pelotes.Select(p =>
-        {
-            var tpts = p.track.Track.Points;
-            var coords = Enumerable.Range(p.iStart, p.iEnd - p.iStart)
-                .Select(k =>
-                {
-                    var (wx, wy) = SphericalMercator.FromLonLat(tpts[k].Longitude, tpts[k].Latitude);
-                    return new Coordinate(wx, wy);
-                })
-                .ToArray();
-            return (IFeature)new GeometryFeature(new LineString(coords));
-        }).ToList();
+        var segFeatures = pelotes
+            .SelectMany(p => CoordsBetween(p.track.Track, p.iStart, p.iEnd))
+            .Select(coords => (IFeature)new GeometryFeature(new LineString(coords)))
+            .ToList();
 
         _peloteSegmentLayer = new MemoryLayer
         {
@@ -375,18 +375,27 @@ public partial class GpxFileViewModel : ObservableObject
         var points = trackVm.Track.Points;
         if (splitIndex <= 0 || splitIndex >= points.Count - 1) return;
 
+        var trk = TrkElement(trackVm);
+        var (before, after) = SplitSegments(trk.Elements(trk.Name.Namespace + "trkseg"), splitIndex);
+
         var baseName = trackVm.Name;
-        var track1 = new Track { Name = $"{baseName} (1)", Points = points.Take(splitIndex + 1).ToList() };
-        var track2 = new Track { Name = $"{baseName} (2)", Points = points.Skip(splitIndex).ToList() };
+        var track1 = new Track { Name = $"{baseName} (1)", Points = points.Take(splitIndex + 1).ToList(),
+                                 SegmentSizes = GpxParser.SegmentSizes(before) };
+        var track2 = new Track { Name = $"{baseName} (2)", Points = points.Skip(splitIndex).ToList(),
+                                 SegmentSizes = GpxParser.SegmentSizes(after) };
 
         // XML
-        var ns = _doc.Root!.Name.Namespace;
-        var trkElements = _doc.Root.Elements(ns + "trk").ToList();
-        var original    = trkElements[trackVm.Number - 1];
+        trk.AddAfterSelf(CopyTrk(trk, track1.Name, before), CopyTrk(trk, track2.Name, after));
+        trk.Remove();
 
-        original.AddAfterSelf(BuildTrkElement(track2, ns));
-        original.AddAfterSelf(BuildTrkElement(track1, ns));
-        original.Remove();
+        // Trace simplifiée : couper aussi l'original au même point, pour que décocher rende tout son détail
+        if (_simplifyCache.Remove(trackVm.Track, out var original))
+        {
+            int i = original.Points.IndexOf(points[splitIndex]);
+            var (segs1, segs2) = SplitSegments(original.Segments, i);
+            _simplifyCache[track1] = new SimplifyOriginal(original.Points.Take(i + 1).ToList(), segs1);
+            _simplifyCache[track2] = new SimplifyOriginal(original.Points.Skip(i).ToList(), segs2);
+        }
 
         // ViewModel
         int insertIdx = Tracks.IndexOf(trackVm);
@@ -400,21 +409,33 @@ public partial class GpxFileViewModel : ObservableObject
         RefreshTrackLayers();
     }
 
-    private static XElement BuildTrkElement(Track track, XNamespace ns)
+    // Copies des <trkseg>, coupées au n-ième point de la trace, qui est gardé des deux côtés
+    private static (List<XElement> before, List<XElement> after) SplitSegments(IEnumerable<XElement> segments, int index)
     {
-        var seg = new XElement(ns + "trkseg");
-        foreach (var pt in track.Points)
+        List<XElement> before = [], after = [];
+        foreach (var seg in segments)
         {
-            var trkpt = new XElement(ns + "trkpt",
-                new XAttribute("lat", pt.Latitude.ToString(System.Globalization.CultureInfo.InvariantCulture)),
-                new XAttribute("lon", pt.Longitude.ToString(System.Globalization.CultureInfo.InvariantCulture)));
-            if (pt.Elevation.HasValue)
-                trkpt.Add(new XElement(ns + "ele", pt.Elevation.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)));
-            if (pt.Time.HasValue)
-                trkpt.Add(new XElement(ns + "time", pt.Time.Value.ToString("o")));
-            seg.Add(trkpt);
+            var trkpts = seg.Elements(seg.Name.Namespace + "trkpt").ToList();
+            if (index < 0)                  after.Add(new XElement(seg));
+            else if (index >= trkpts.Count) before.Add(new XElement(seg));
+            else
+            {
+                before.Add(SegmentWithout(seg, trkpts.Skip(index + 1).ToHashSet<XNode>()));
+                after.Add(SegmentWithout(seg, trkpts.Take(index).ToHashSet<XNode>()));
+            }
+            index -= trkpts.Count;
         }
-        return new XElement(ns + "trk", new XElement(ns + "name", track.Name), seg);
+        return (before, after);
+    }
+
+    // Même <trk> (type, description…) avec un autre nom et d'autres segments
+    private static XElement CopyTrk(XElement trk, string name, List<XElement> segments)
+    {
+        var ns = trk.Name.Namespace;
+        return new XElement(trk.Name, trk.Attributes(),
+            new XElement(ns + "name", name),
+            trk.Elements().Where(e => e.Name != ns + "name" && e.Name != ns + "trkseg"),
+            segments);
     }
 
     public void EraseZone(MRect worldRect)
@@ -459,6 +480,8 @@ public partial class GpxFileViewModel : ObservableObject
             trackVm.Track.Points.RemoveAll(p => InZone(p.Latitude, p.Longitude));
             if (trackVm.Track.Points.Count != before)
             {
+                var trk = TrkElement(trackVm);
+                trackVm.Track.SegmentSizes = GpxParser.SegmentSizes(trk.Elements(trk.Name.Namespace + "trkseg"));
                 _coordsCache.Remove(trackVm.Track);
                 trackVm.Refresh();
             }
@@ -473,7 +496,6 @@ public partial class GpxFileViewModel : ObservableObject
 
         MarkDirty();
         RefreshTrackLayers();
-        if (IsPeloteMode) RefreshPeloteLayer();
     }
 
     private void RefreshWaypointLayer()
@@ -535,7 +557,7 @@ public partial class GpxFileViewModel : ObservableObject
     private readonly List<ILayer> _trackLineLayers = [];
     private readonly List<ILayer> _arrowLayers     = [];
     private readonly Dictionary<ILayer, TrackViewModel> _layerToTrack  = [];
-    private readonly Dictionary<Track, Coordinate[]>    _coordsCache   = [];
+    private readonly Dictionary<Track, Coordinate[][]>  _coordsCache   = [];
     private double _arrowSpacingWorld = 5000;  // mis à jour par SetArrowSpacing
 
     public ILayer? WaypointLayer => _waypointLayer;
@@ -551,7 +573,6 @@ public partial class GpxFileViewModel : ObservableObject
         foreach (var wp in file.Waypoints)
             Waypoints.Add(wp);
 
-        TrackExtent = ComputeExtent();
         Map = BuildMap();
     }
 
@@ -613,7 +634,8 @@ public partial class GpxFileViewModel : ObservableObject
 
     private MRect? ComputeExtent()
     {
-        var pts = File.Tracks.SelectMany(t => t.Points).ToList();
+        var pts = Tracks.SelectMany(t => t.Track.Points).Select(p => (p.Longitude, p.Latitude)).ToList();
+        if (pts.Count == 0) pts = Waypoints.Select(w => (w.Longitude, w.Latitude)).ToList();
         if (pts.Count == 0) return null;
         var (minX, minY) = SphericalMercator.FromLonLat(pts.Min(p => p.Longitude), pts.Min(p => p.Latitude));
         var (maxX, maxY) = SphericalMercator.FromLonLat(pts.Max(p => p.Longitude), pts.Max(p => p.Latitude));
@@ -666,6 +688,7 @@ public partial class GpxFileViewModel : ObservableObject
         foreach (var t in Tracks.Where(t => !SelectedTracks.Contains(t))) AddTrack(t, false);
         foreach (var t in SelectedTracks)                                  AddTrack(t, true);
 
+        if (IsPeloteMode) RefreshPeloteLayer();
         RefreshArrowLayers(map);
     }
 
@@ -684,8 +707,7 @@ public partial class GpxFileViewModel : ObservableObject
         void AddArrows(TrackViewModel trackVm, bool selected)
         {
             if (trackVm.Track.Points.Count < 2) return;
-            var coords = GetCoords(trackVm.Track);
-            var layer  = BuildArrowLayer(coords, selected ? ColorBlue : ColorRed);
+            var layer = BuildArrowLayer(GetCoords(trackVm.Track), selected ? ColorBlue : ColorRed);
             map.Layers.Add(layer);
             _arrowLayers.Add(layer);
         }
@@ -701,35 +723,51 @@ public partial class GpxFileViewModel : ObservableObject
         }
     }
 
-    private Coordinate[] GetCoords(Track track)
+    // Un tableau par segment : la carte ne relie pas deux segments (GPS arrêté, puis repris plus loin)
+    private Coordinate[][] GetCoords(Track track)
     {
         if (!_coordsCache.TryGetValue(track, out var c))
         {
-            c = track.Points
-                .Select(p => SphericalMercator.FromLonLat(p.Longitude, p.Latitude))
-                .Select(pt => new Coordinate(pt.x, pt.y))
-                .ToArray();
+            c = new Coordinate[track.SegmentSizes.Length][];
+            int start = 0;
+            for (int s = 0; s < c.Length; s++)
+            {
+                c[s] = track.Points.GetRange(start, track.SegmentSizes[s])
+                    .Select(p => SphericalMercator.FromLonLat(p.Longitude, p.Latitude))
+                    .Select(pt => new Coordinate(pt.x, pt.y))
+                    .ToArray();
+                start += c[s].Length;
+            }
             _coordsCache[track] = c;
         }
         return c;
     }
 
+    // Les lignes à tracer pour les points [from, to[ de la trace, une par segment
+    private IEnumerable<Coordinate[]> CoordsBetween(Track track, int from, int to)
+    {
+        int start = 0;
+        foreach (var seg in GetCoords(track))
+        {
+            int a = Math.Max(from - start, 0), b = Math.Min(to - start, seg.Length);
+            if (b - a >= 2) yield return seg[a..b];
+            start += seg.Length;
+        }
+    }
+
     public void MoveTrack(TrackViewModel track, int newIndex)
     {
         int old = Tracks.IndexOf(track);
-        if (old < 0 || old == newIndex) return;
-        int moveIndex = old < newIndex ? newIndex - 1 : newIndex;
+        int target = old < newIndex ? newIndex - 1 : newIndex;
+        if (old < 0 || target == old) return;
 
-        // Réordonner les <trk> dans le document de travail
-        var ns = _doc.Root!.Name.Namespace;
-        var elements = _doc.Root.Elements(ns + "trk").ToList();
-        var el = elements[old];
-        elements.RemoveAt(old);
-        elements.Insert(moveIndex, el);
-        foreach (var e in _doc.Root.Elements(ns + "trk").ToList()) e.Remove();
-        foreach (var e in elements) _doc.Root.Add(e);
+        // Déplacer le <trk> parmi les autres, sans passer après l'éventuel <extensions> du fichier
+        var trk = TrkElement(track);
+        trk.Remove();
+        if (target == 0) TrkElements.First().AddBeforeSelf(trk);
+        else             TrkElements.ElementAt(target - 1).AddAfterSelf(trk);
 
-        Tracks.Move(old, Math.Clamp(moveIndex, 0, Tracks.Count - 1));
+        Tracks.Move(old, target);
         for (int i = 0; i < Tracks.Count; i++) Tracks[i].Number = i + 1;
         MarkDirty();
         RefreshTrackLayers();
@@ -757,6 +795,7 @@ public partial class GpxFileViewModel : ObservableObject
         int secondIdx = Tracks.IndexOf(secondVm);
 
         var mergedName = $"{firstVm.Name} + {secondVm.Name}";
+        var (first, second) = (Original(firstVm), Original(secondVm));
 
         try
         {
@@ -768,11 +807,7 @@ public partial class GpxFileViewModel : ObservableObject
                           .Select(s => new XElement(s))
                           .ToList();
 
-            var merged = new XElement(ns + "trk",
-                new XElement(ns + "name", mergedName),
-                allSegs);
-
-            trkList[firstIdx].ReplaceWith(merged);
+            trkList[firstIdx].ReplaceWith(CopyTrk(trkList[firstIdx], mergedName, allSegs));
             trkList[secondIdx].Remove();
             MarkDirty();
         }
@@ -788,7 +823,17 @@ public partial class GpxFileViewModel : ObservableObject
         _coordsCache.Remove(secondVm.Track);
 
         var mergedPoints = firstVm.Track.Points.Concat(secondVm.Track.Points).ToList();
-        var mergedTrack  = new Track { Name = mergedName, Points = mergedPoints };
+        var mergedTrack  = new Track { Name = mergedName, Points = mergedPoints,
+                                       SegmentSizes = [.. firstVm.Track.SegmentSizes, .. secondVm.Track.SegmentSizes] };
+
+        // Trace simplifiée : joindre aussi les originaux, pour que décocher rende tout son détail
+        if (IsSimplified)
+        {
+            _simplifyCache.Remove(firstVm.Track);
+            _simplifyCache.Remove(secondVm.Track);
+            _simplifyCache[mergedTrack] = new SimplifyOriginal(
+                [.. first.Points, .. second.Points], [.. first.Segments, .. second.Segments]);
+        }
 
         Tracks.Remove(firstVm);
         Tracks.Remove(secondVm);
@@ -844,38 +889,39 @@ public partial class GpxFileViewModel : ObservableObject
     public TrackViewModel? FindTrackByLayer(ILayer layer)
         => _layerToTrack.TryGetValue(layer, out var vm) ? vm : null;
 
-    private static MemoryLayer BuildLineLayer(Track track, bool selected)
+    private MemoryLayer BuildLineLayer(Track track, bool selected)
     {
         var color = selected ? ColorBlue : ColorRed;
-        var coords = track.Points
-            .Select(p => SphericalMercator.FromLonLat(p.Longitude, p.Latitude))
-            .Select(pt => new Coordinate(pt.x, pt.y))
-            .ToArray();
-        var line = new GeometryFeature(new LineString(coords));
-        line.Styles.Add(new VectorStyle { Line = new Pen(color, selected ? 4 : 3), Fill = null });
-        return new MemoryLayer { Name = track.Name, Features = [line], Style = null };
+        var features = new List<IFeature>();
+        foreach (var coords in GetCoords(track).Where(c => c.Length > 0))
+        {
+            // Segment d'un seul point : pas de ligne possible, un rond le garde visible et cliquable
+            bool alone = coords.Length == 1;
+            var feature = new GeometryFeature(alone
+                ? new NetTopologySuite.Geometries.Point(coords[0])
+                : new LineString(coords));
+            feature.Styles.Add(alone
+                ? new SymbolStyle { Fill = new Brush(color), Line = null, Outline = null, SymbolType = SymbolType.Ellipse, SymbolScale = 0.25 }
+                : new VectorStyle { Line = new Pen(color, selected ? 4 : 3), Fill = null });
+            features.Add(feature);
+        }
+        return new MemoryLayer { Name = track.Name, Features = features, Style = null };
     }
 
-    private MemoryLayer BuildArrowLayer(Coordinate[] coords, Mapsui.Styles.Color color)
+    private MemoryLayer BuildArrowLayer(Coordinate[][] segments, Mapsui.Styles.Color color)
     {
-        var features = BuildArrowFeatures(coords, color, _arrowSpacingWorld).ToList();
+        var features = BuildArrowFeatures(segments, color, _arrowSpacingWorld).ToList();
         return new MemoryLayer { Name = "Arrows", Features = features, Style = null };
     }
 
     private static IEnumerable<IFeature> BuildArrowFeatures(
-        Coordinate[] coords, Mapsui.Styles.Color color, double spacingWorld)
+        Coordinate[][] segments, Mapsui.Styles.Color color, double spacingWorld)
     {
-        if (coords.Length < 2) yield break;
-
-        double totalLen = 0;
-        var segLens = new double[coords.Length - 1];
-        for (int i = 0; i < coords.Length - 1; i++)
-        {
-            var dx = coords[i + 1].X - coords[i].X;
-            var dy = coords[i + 1].Y - coords[i].Y;
-            segLens[i] = Math.Sqrt(dx * dx + dy * dy);
-            totalLen += segLens[i];
-        }
+        // Les pas d'un point au suivant, à l'intérieur des segments seulement
+        var steps = segments
+            .SelectMany(s => s.Zip(s.Skip(1), (a, b) => (a, b, len: a.Distance(b))))
+            .ToList();
+        double totalLen = steps.Sum(s => s.len);
         if (totalLen < 10) yield break;
 
         // Nombre de flèches : au moins 1, espacées de ~spacingWorld
@@ -888,16 +934,14 @@ public partial class GpxFileViewModel : ObservableObject
 
         double traveled = 0;
         int ti = 0;
-        for (int i = 0; i < coords.Length - 1 && ti < targets.Length; i++)
+        foreach (var (a, b, len) in steps)
         {
-            double seg = segLens[i];
-            while (ti < targets.Length && traveled + seg >= targets[ti])
+            while (ti < targets.Length && traveled + len >= targets[ti])
             {
-                double t     = (targets[ti] - traveled) / seg;
-                double cx    = coords[i].X + t * (coords[i + 1].X - coords[i].X);
-                double cy    = coords[i].Y + t * (coords[i + 1].Y - coords[i].Y);
-                double theta = Math.Atan2(coords[i + 1].X - coords[i].X,
-                                          coords[i + 1].Y - coords[i].Y);
+                double t     = (targets[ti] - traveled) / len;
+                double cx    = a.X + t * (b.X - a.X);
+                double cy    = a.Y + t * (b.Y - a.Y);
+                double theta = Math.Atan2(b.X - a.X, b.Y - a.Y);
 
                 var f = new GeometryFeature(
                     new NetTopologySuite.Geometries.Point(new Coordinate(cx, cy)));
@@ -912,7 +956,7 @@ public partial class GpxFileViewModel : ObservableObject
                 yield return f;
                 ti++;
             }
-            traveled += seg;
+            traveled += len;
         }
     }
 
@@ -962,6 +1006,7 @@ public partial class GpxFileViewModel : ObservableObject
                 .Where(a => a.Name.LocalName != "version")
                 .ToList()
                 .ForEach(a => a.Remove());
+            _doc.Root.SetAttributeValue("creator", "GpxManager");   // obligatoire dans un GPX
 
             MarkDirty();
         }
@@ -1022,27 +1067,15 @@ public partial class GpxFileViewModel : ObservableObject
         }
     }
 
-    private static List<Track> _trackClipboard = [];
-
-    private static Track CloneTrack(Track src) => new()
-    {
-        Name   = src.Name,
-        Points = src.Points.Select(p => new TrackPoint
-        {
-            Latitude  = p.Latitude,
-            Longitude = p.Longitude,
-            Elevation = p.Elevation,
-            Time      = p.Time
-        }).ToList()
-    };
+    private static List<XElement> _trackClipboard = [];
 
     [RelayCommand]
     private void CopyTracks(TrackViewModel trackVm)
     {
         var toCopy = SelectedTracks.Contains(trackVm) && SelectedTracks.Count > 1
-            ? SelectedTracks.ToList()
+            ? Tracks.Where(SelectedTracks.Contains)
             : [trackVm];
-        _trackClipboard = toCopy.Select(vm => CloneTrack(vm.Track)).ToList();
+        _trackClipboard = toCopy.Select(vm => GpxParser.CopyTrack(TrkElement(vm))).ToList();
         PasteTracksCommand.NotifyCanExecuteChanged();
     }
 
@@ -1051,13 +1084,10 @@ public partial class GpxFileViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanPasteTracks))]
     private void PasteTracks()
     {
-        var ns = _doc.Root!.Name.Namespace;
-
-        foreach (var src in _trackClipboard)
+        foreach (var trk in _trackClipboard)
         {
-            var copy = CloneTrack(src);
-            _doc.Root!.Add(BuildTrkElement(copy, ns));
-            Tracks.Add(new TrackViewModel(copy, Tracks.Count + 1));
+            var added = GpxParser.AddTrack(_doc, trk);
+            Tracks.Add(new TrackViewModel(GpxParser.ParseTrack(added), Tracks.Count + 1));
         }
 
         MarkDirty();

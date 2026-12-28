@@ -38,12 +38,10 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void JoinAllTabs()
     {
-        var allTracks = Tabs
-            .SelectMany(t => t.Tracks.Select(tv => tv.Track))
-            .ToList();
-        if (allTracks.Count == 0) return;
+        var trks = Tabs.SelectMany(t => t.TrkElements).ToList();
+        if (trks.Count == 0) return;
 
-        var (file, doc) = GpxParser.BuildFromTracks(allTracks);
+        var (file, doc) = GpxParser.BuildFromTracks(trks);
         var tab = CreateTab(file, doc, isDirty: true);
         Tabs.Add(tab);
         SelectedTab = tab;
@@ -148,6 +146,8 @@ public partial class MainViewModel : ObservableObject
     private GpxFileViewModel CreateTab(GpxFile gpx, XDocument doc, bool isDirty = false)
     {
         var tab = new GpxFileViewModel(gpx, doc, isDirty);
+        tab.Tracks.CollectionChanged    += (_, _) => OnPropertyChanged(nameof(StatusText));
+        tab.Waypoints.CollectionChanged += (_, _) => OnPropertyChanged(nameof(StatusText));
         tab.FilePathChanged = () =>
         {
             OnPropertyChanged(nameof(StatusText));

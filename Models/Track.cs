@@ -5,13 +5,22 @@ public class Track
     public string Name { get; init; } = string.Empty;
     public List<TrackPoint> Points { get; init; } = [];
 
+    // Nombre de points de chaque <trkseg>, dans l'ordre : à remettre à jour dès que Points change
+    public required int[] SegmentSizes { get; set; }
+
+    // Sans les sauts entre deux segments (GPS arrêté, puis repris plus loin)
     public double DistanceKm
     {
         get
         {
             double total = 0;
-            for (int i = 1; i < Points.Count; i++)
-                total += Haversine(Points[i - 1], Points[i]);
+            int start = 0;
+            foreach (int size in SegmentSizes)
+            {
+                for (int i = start + 1; i < start + size; i++)
+                    total += Haversine(Points[i - 1], Points[i]);
+                start += size;
+            }
             return total;
         }
     }
@@ -65,7 +74,7 @@ public class Track
     private double[]? SmoothedElevations(int half = 20)
     {
         if (Points.All(p => p.Elevation == null)) return null;
-        var result = new double[Points.Count];
+        var result = new List<double>(Points.Count);
         for (int i = 0; i < Points.Count; i++)
         {
             double sum = 0; int n = 0;
@@ -73,9 +82,9 @@ public class Track
             {
                 if (Points[j].Elevation.HasValue) { sum += Points[j].Elevation!.Value; n++; }
             }
-            result[i] = n > 0 ? sum / n : 0;
+            if (n > 0) result.Add(sum / n);   // passage sans altitude : ignoré, pas compté à 0 m
         }
-        return result;
+        return [.. result];
     }
 
     private static double Haversine(TrackPoint a, TrackPoint b)

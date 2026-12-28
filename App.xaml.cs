@@ -16,6 +16,9 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        // Chemins complets : l'autre instance n'a pas le même dossier courant
+        var args = e.Args.Where(a => a.Length > 0).Select(Path.GetFullPath).ToArray();
+
         _mutex = new Mutex(true, MutexName, out bool isFirst);
 
         if (!isFirst)
@@ -24,18 +27,16 @@ public partial class App : Application
             _mutex.Dispose();
             _mutex = null;
 
-            if (e.Args.Length > 0)
+            // Même sans fichier à ouvrir : la première instance passe alors devant
+            try
             {
-                try
-                {
-                    using var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.Out);
-                    pipe.Connect(2000);
-                    using var writer = new StreamWriter(pipe) { AutoFlush = true };
-                    foreach (var arg in e.Args)
-                        writer.WriteLine(arg);
-                }
-                catch { }
+                using var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.Out);
+                pipe.Connect(2000);
+                using var writer = new StreamWriter(pipe) { AutoFlush = true };
+                foreach (var arg in args)
+                    writer.WriteLine(arg);
             }
+            catch { }
             Shutdown();
             return;
         }
@@ -44,7 +45,6 @@ public partial class App : Application
 
         StartPipeServer();
 
-        var args = e.Args;
         if (args.Length > 0)
             Dispatcher.BeginInvoke(() =>
             {
@@ -71,20 +71,22 @@ public partial class App : Application
                 while (reader.ReadLine() is { } line)
                     paths.Add(line);
 
-                if (paths.Count > 0)
-                    Dispatcher.BeginInvoke(() =>
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (paths.Count > 0 && MainWindow?.DataContext is MainViewModel vm)
+                        vm.LoadFiles(paths);
+                    if (MainWindow != null)
                     {
-                        if (MainWindow?.DataContext is MainViewModel vm)
-                            vm.LoadFiles(paths);
-                        if (MainWindow != null)
-                        {
-                            if (MainWindow.WindowState == WindowState.Minimized)
-                                MainWindow.WindowState = WindowState.Normal;
-                            MainWindow.Activate();
-                        }
-                    });
+                        if (MainWindow.WindowState == WindowState.Minimized)
+                            MainWindow.WindowState = WindowState.Normal;
+                        MainWindow.Activate();
+                    }
+                });
             }
-            catch { }
+            catch
+            {
+                Thread.Sleep(1000);   // canal déjà pris (autre session Windows) : ne pas tourner en boucle
+            }
         }
     }
 

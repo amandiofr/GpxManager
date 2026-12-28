@@ -12,8 +12,15 @@ public static class SessionService
 
     public static void Save(IEnumerable<string> filePaths)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(SessionPath)!);
-        File.WriteAllText(SessionPath, JsonSerializer.Serialize(filePaths.ToList()));
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(SessionPath)!);
+            File.WriteAllText(SessionPath, JsonSerializer.Serialize(filePaths.ToList()));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Au pire, les onglets ne seront pas rouverts au prochain démarrage : ne pas planter pour ça
+        }
     }
 
     public static IReadOnlyList<string> Load()

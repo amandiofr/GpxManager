@@ -89,6 +89,7 @@ public partial class MapView : UserControl
         var lonLat   = SphericalMercator.ToLonLat(worldPos.X, worldPos.Y);
         double cLon  = lonLat.lon;
         double cLat  = lonLat.lat;
+        double cosLat = Math.Cos(cLat * Math.PI / 180);   // un degré de longitude est plus court qu'un de latitude
 
         TrackViewModel? bestTrack = null;
         int    bestIndex = -1;
@@ -99,7 +100,7 @@ public partial class MapView : UserControl
             var pts = track.Track.Points;
             for (int i = 0; i < pts.Count; i++)
             {
-                double dx = pts[i].Longitude - cLon;
+                double dx = (pts[i].Longitude - cLon) * cosLat;
                 double dy = pts[i].Latitude  - cLat;
                 double d  = dx * dx + dy * dy;
                 if (d < bestDist) { bestDist = d; bestTrack = track; bestIndex = i; }
